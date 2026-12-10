@@ -1,7 +1,8 @@
-import { t as translate, localizeMessage, currentLanguage } from "./i18n";
+import { t as translate, localizeMessage } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, list, object, text, type Credential, type RecordValue } from "./api";
 import { jobResponse, useJobPolling, type Job } from "./jobs";
+import { t } from "./i18n";
 import s from "./ui.module.scss";
 
 type GrowthTask = {
@@ -12,8 +13,8 @@ type GrowthTask = {
   energy: number;
   locked: boolean;
   accept_status: string;
-  target: number;
-  current: number;
+  target: number | null;
+  current: number | null;
   claimable: boolean;
   claimed: boolean;
   group: string;
@@ -64,32 +65,20 @@ export function describeGrowth(item: RecordValue): string {
   return translate("tasks.growth.execute", { title });
 }
 
+const outcomes = ["claimed", "already_claimed", "progressed", "pending", "skipped", "failed"];
+
 function summary(job: Job): string {
-  const results = job.results;
-  if (!results.length) return translate("tasks.growth.noExecutable");
-  if (job.meta.kind === "single")
-    return localizeMessage(text(results[0].message)) || translate("tasks.growth.executed");
-  const failed = results.filter((row) => row.ok !== true);
-  const lParen = currentLanguage() === "en" ? " (" : "（";
-  const rParen = currentLanguage() === "en" ? ")" : "）";
-  const sep = currentLanguage() === "en" ? ", " : "，";
-  return (
-    translate("tasks.growth.summary", {
-      count: results.length,
-      claimed: results.filter((row) => row.claimed === true).length,
-    }) +
-    (failed.length
-      ? translate("tasks.growth.uncompleted", {
-          items: failed
-            .map((row) => {
-              const taskTitle = localizeMessage(text(row.title ?? row.task_code));
-              const taskMsg = localizeMessage(text(row.message));
-              return `${taskTitle}${lParen}${taskMsg}${rParen}`;
-            })
-            .join(sep),
-        })
-      : "")
-  );
+  if (!job.results.length) return translate("growth.empty");
+  return job.results
+    .map((row) => {
+      const outcome = outcomes.find((value) => value === row.outcome) ?? "pending";
+      const rawTitle = text(row.title ?? row.task_code);
+      return translate("growth.result", {
+        title: localizeMessage(rawTitle) || rawTitle,
+        status: translate(`growth.${outcome}`),
+      });
+    })
+    .join(translate("growth.separator"));
 }
 
 /** 成长计划子栏：仅国内个人账号渲染（上游成长中心为个人 CN 专属）。 */
@@ -268,9 +257,10 @@ export function GrowthTasks({
                   {localizedTitle}
                 </label>
                 <span className={s.badge}>
-                  {`${task.current}/${task.target || "—"}${
-                    task.credit || task.energy ? ` · +${task.credit}c +${task.energy}e` : ""
-                  }`}
+                  {task.current != null && task.target != null && task.target > 0
+                    ? `${task.current}/${task.target}`
+                    : translate("growth.unknownProgress")}
+                  {task.credit || task.energy ? ` · +${task.credit}c +${task.energy}e` : ""}
                 </span>
                 {/* 提示挂在外层：禁用按钮在部分浏览器不触发悬停提示。 */}
                 <span

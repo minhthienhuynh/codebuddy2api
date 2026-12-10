@@ -155,11 +155,14 @@ Image and video endpoints backed by the upstream `/v2/images/*` and `/v2/videos/
 - Chat accepts mixed Anthropic `tool_use` / `tool_result` history, preserving call IDs, arguments, result images and error markers; ordinary `thinking` becomes `reasoning_content`, not visible text. Native Chat fields stay unchanged.
 - Conflicting fields, unmatched tool results, unsupported mixed blocks and `redacted_thinking` return HTTP 400 before routing. Split user messages accept only `role` and `content`, with all `tool_result` blocks before ordinary text/images; Anthropic thinking signatures are not forwarded.
 - Messages `thinking` blocks and Responses readable `reasoning` items are retained as assistant `reasoning_content`, including full-history tool continuations; encrypted-only history returns HTTP 400.
+- Chat leaves an omitted `reasoning_effort` unset by default. The optional `chat_use_catalog_default_effort` setting uses the routed model's declared default; explicit values, including `none` and `null`, are preserved.
 - Messages `thinking` / `output_config.effort` and Responses `reasoning.effort` map to upstream reasoning controls. See [reasoning compatibility](advanced.md#reasoning-compatibility) for defaults and budget limits.
 - Named function choices are sent upstream as `required` with only that function available. Responses matches the exact `(namespace, name)`; unknown or historical-only choices return HTTP 400.
 - Responses keeps current and historical tool identities distinct. Schema cleanup removes only boolean `encrypted` markers in schema positions, preserving property names, definitions and literal data.
 - Namespaced tools use Chat-safe aliases of at most 64 characters, including nested and long identities; Responses output and history retain the original namespace and name. Plain tool names stay unchanged.
 - Errors follow the client protocol's own shape (OpenAI `error` object vs Anthropic `{"type":"error"}`), and status codes are preserved. Realtime mode can deliver useful deltas before a later invalid terminal, disconnect or size error; valid truncation/filter distinctions remain native. Clients must not treat an opened SSE connection as proof of successful completion.
+- Chat `prompt_tokens`, Responses `input_tokens`, and audit input counts include cache reads and writes. Responses includes `cached_tokens` and `cache_write_tokens` in `input_tokens_details` only when reported. Messages `input_tokens` excludes both cache categories; unreported cache counts are `null`.
+- Hosted tool requests sum input, output, and cache counts across upstream rounds. Within a Messages stream, each usage update replaces only the counts it reports.
 - `POST /v1/messages/count_tokens` returns a character-based heuristic estimate for budgeting, not an exact count.
 
 See the [advanced reference](advanced.md#request-boundaries) for the full request-processing rules.
