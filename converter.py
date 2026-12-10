@@ -80,13 +80,13 @@ from app.observability import (observe_recovery, observe_route, observe_stream_m
                                observe_nested)
 from app.credential_io import (CredentialFileError, read_import_file, atomic_write_credential,
                                credential_file_lock)
-from app.upstream_io import (ChatSSEAccumulator, StreamOutputBudget, UpstreamHTTPError,
-                             UpstreamResponseError, open_backend_stream, parse_retry_after,
-                             read_bounded_error)
+from app.upstream_io import (ChatSSEAccumulator, EmptyResponseError, SSEFormatError, StreamOutputBudget,
+                             UpstreamHTTPError, UpstreamResponseError, open_backend_stream,
+                             parse_retry_after, read_bounded_error)
 from app.inference_resources import (AccountCapacity, InferenceResourcesMiddleware, inference_lifespan,
                                      request_resources, release_credential)
 from app.request_context import SessionIdentifierError, build_attempt_headers, current_context, session_conversation_id
-from app.reasoning import resolve_reasoning_effort, thinking_mode
+from app.reasoning import catalog_default_effort, resolve_reasoning_effort, thinking_mode
 from app import model_capabilities
 from app.message_normalization import merge_intl_user_images
 from app.adapters.chat_input import normalize_chat_messages
@@ -112,7 +112,8 @@ from app.site_routing import (INTERNATIONAL, PROFILE_ENDPOINTS, site_for_headers
                               profile_site, chat_url_for_headers, search_url_for_headers, fetch_url_for_headers,
                               refresh_url_for_auth, media_url_for_headers, embedding_url_for_headers,
                               paid_embedding_url_for_headers, rerank_url_for_headers)
-from app import dsml, mcp_server, server_tools, web_fetch, web_search, media_generation, media_store, embeddings, rerank
+from app import dsml, hy4_markup, mcp_server, server_tools, web_fetch, web_search
+from app import media_generation, media_store, embeddings, rerank
 from app.inbound_limits import anthropic_path
 from app.client_profiles import (CLI_VERSION, CLI_USER_AGENT, credential_headers, credential_refresh_headers,
                                  catalog_cache_key, account_key, canonical_uid, enterprise_id_of,
@@ -134,6 +135,12 @@ USER_AGENT = CLI_USER_AGENT
 
 _STREAM_MODES = ("compatible", "realtime")
 _REQUEST_POLICY_KEY = object()  # Process-local object key; never serializable or client injectable.
+
+
+@dataclass
+class _Hy4ToolState:
+    recovered_this_round: bool = False
+    dispatched_recovered_tool: bool = False
 
 
 @dataclass(frozen=True)
@@ -305,6 +312,11 @@ def find_auth_file() -> Path | None:
 # Credential loading, refresh and persistence
 # ---------------------------------------------------------------------------
 
+def _token_expired(expires_at_ms):
+    """Treat credentials as expired sixty seconds before their deadline."""
+    return time.time() * 1000 >= expires_at_ms - 60_000
+
+
 class CredentialManager:
     """Load credentials and refresh expiring tokens with persistence."""
 
@@ -353,9 +365,7 @@ class CredentialManager:
     def _is_expired(self, s: dict | None = None) -> bool:
         if s is None:
             s = self._session()
-        expires_at = (s.get("auth") or {}).get("expiresAt") or 0
-        # Treat tokens as expired 60 seconds early.
-        return time.time() * 1000 >= (expires_at - 60_000)
+        return _token_expired((s.get("auth") or {}).get("expiresAt") or 0)
 
     def _refresh_needed(self, margin_s, keepalive_s):
         summary = self.summary()
@@ -413,12 +423,14 @@ class CredentialManager:
     def _build_headers_from(self, auth: dict, account: dict) -> dict:
         return credential_headers(auth, account)
 
-    def get_headers(self) -> dict:
-        """Return upstream headers with a current token, refreshing when necessary."""
+    def get_headers(self, *, allow_refresh=True) -> dict:
+        """Build current headers, refusing expired credentials when refresh is disabled."""
         with self._lock:
             # 复用同一次会话读取判断过期，稳态只做一次文件版本检查；刷新后才重读。
             s = self._session()
             if self._is_expired(s):
+                if not allow_refresh:
+                    raise RuntimeError("凭证已过期")
                 self._refresh()
                 s = self._session()
             return self._build_headers_from(s.get("auth") or {}, _credential_account(s))
@@ -886,6 +898,42 @@ class CredentialPool:
         with self._lock:
             retry_delay = min(self._sync_retry.values(), default=float("inf")) - time.monotonic()
         return max(0, min(periodic_delay, retry_delay))
+
+    def _growth_entry_key(self, cm, generation, identity):
+        """Check only the live index and published policy under the pool lock."""
+        with self._lock:
+            entry = self._index_cm.get(cm)
+            if entry is None or (identity is not None and entry["account_key"] != identity):
+                raise growth_tasks.AccessStopped("unavailable")
+            if entry.get("restricted"):
+                raise growth_tasks.AccessStopped("restricted")
+            if entry.get("auto_disabled") or not model_policy.credential_enabled(CONFIG, entry):
+                raise growth_tasks.AccessStopped("unavailable")
+            if cm._generation != generation:
+                raise growth_tasks.AccessStopped("unavailable")
+            return entry["account_key"]
+
+    def growth_snapshot(self, cm, generation, *, identity=None, with_headers=False):
+        identity = self._growth_entry_key(cm, generation, identity)
+        try:
+            with cm._lock:
+                summary = cm.summary()
+                if cm._generation != generation or summary["account_key"] != identity or summary["token_expired"]:
+                    raise growth_tasks.AccessStopped("unavailable")
+                headers = cm.get_headers(allow_refresh=False) if with_headers else None
+        except (OSError, ValueError, RuntimeError):
+            raise growth_tasks.AccessStopped("unavailable") from None
+        self._growth_entry_key(cm, generation, identity)
+        if _token_expired(summary["token_expires_at"]):
+            raise growth_tasks.AccessStopped("unavailable")
+        return summary, headers
+
+    def growth_block(self, cm, generation):
+        try:
+            self.growth_snapshot(cm, generation)
+        except growth_tasks.AccessStopped as error:
+            return error.details["error_kind"]
+        return None
 
     def apply_if_current(self, cm, generation, update):
         """Run updates only for enabled accounts with the current credential lease."""
@@ -2119,34 +2167,45 @@ def _sync_credits(pool, ledger, entry, *, checkin, failed, expected_identity=Non
                 _sync_error(pool, ledger, entry, generation, "travel", error)
         if not model_policy.credential_enabled(CONFIG, entry):
             return None
-        # A-layer growth sweep: pure accept/claim, no behavior chains, so it rides the
-        # hourly pass. Enabled chains (growth_auto switches) are driven by the same
-        # module once their behavior layers land; the claim layer alone needs no consent.
         if checkin and model_policy.credential_auto_growth(CONFIG, entry):
+            audit = CONFIG.get("audit_store")
+            enabled = sorted(model_policy.growth_auto_tasks(CONFIG, entry) & set(growth_chains.RUNNERS))
+
+            def growth_access():
+                return pool.growth_block(cm, generation)
+
             try:
-                summary = growth_tasks.sweep_account(token, uid=uid, domain=domain)
-                if _sync_restriction(pool, ledger, entry, generation, "growth", summary):
-                    return None
-                if summary.get("claimed") or summary.get("errors"):
-                    _log(f"[growth] {Path(cid).name}: claimed={len(summary.get('claimed') or [])} "
-                         f"accepted={len(summary.get('accepted') or [])} +{summary.get('credit', 0)}c "
-                         f"+{summary.get('energy', 0)}e errors={summary.get('errors', 0)}")
+                with growth_tasks.access_scope(growth_access):
+                    summary = growth_tasks.sweep_account(token, uid=uid, domain=domain, audit=audit)
             except Exception as error:
-                _sync_error(pool, ledger, entry, generation, "growth", error)
-            enabled = model_policy.growth_auto_tasks(CONFIG, entry) & set(growth_chains.RUNNERS)
-            chain_base = PROFILE_ENDPOINTS[profile_for_headers(headers)]
-            for code in sorted(enabled):
-                try:
-                    ctx = growth_chains.Context(
-                        base=chain_base, token=token, uid=uid, domain=domain,
-                        headers=headers, lock_key=entry.get("account_key") or cid)
-                    outcome = growth_chains.run(code, ctx)
-                    if _sync_restriction(pool, ledger, entry, generation, f"growth:{code}", outcome):
-                        return None
-                    if outcome.get("skipped") or outcome.get("claimed"):
-                        _log(f"[growth] {Path(cid).name} {code}: {outcome.get('message', '')}")
-                except Exception as error:
-                    _sync_error(pool, ledger, entry, generation, f"growth:{code}", error)
+                restricted = _background_restriction_code(error) is not None
+                summary = {"stopped": True, "restricted": restricted, "code": 11140 if restricted else None}
+                growth_tasks.record_result(audit, "sweep", "list", None, {"outcome": "failed", "restricted": restricted})
+            restricted = bool(_background_restriction_code(summary))
+            if restricted:
+                _sync_restriction(pool, ledger, entry, generation, "growth", summary)
+            account_blocked = restricted or summary.get("account_blocked", False)
+            skip = (growth_chains.skipped(restricted or summary.get("restricted", False))
+                    if restricted or summary.get("stopped") else None)
+            ctx = growth_chains.Context(base=PROFILE_ENDPOINTS[profile_for_headers(headers)], token=token, uid=uid,
+                                        domain=domain, headers=headers, lock_key=entry.get("account_key") or cid,
+                                        access=growth_access)
+            handled = set(summary.get("skip_chains", ()))
+            for code in enabled:
+                if skip is not None:
+                    outcome = skip
+                elif code in handled:
+                    outcome = {"outcome": "skipped"}
+                else:
+                    outcome = growth_chains.execute(code, ctx)
+                    if outcome.get("code") == 11140:
+                        _sync_restriction(pool, ledger, entry, generation, "growth", outcome)
+                    if outcome.get("restricted") or outcome.get("stopped"):
+                        skip = growth_chains.skipped(outcome.get("restricted", False))
+                        account_blocked = True
+                growth_tasks.record_result(audit, "scheduled", "chain", code, outcome)
+            if account_blocked or growth_access():
+                return None
         if not model_policy.credential_enabled(CONFIG, entry):
             return None
         # A daily-activity turn spends credits on the account and is opt-in, so it runs
@@ -2956,7 +3015,7 @@ BUILTIN_MODEL_ROUTE_GROUPS = {
 # Supported optional upstream request fields.
 PASSTHROUGH_BODY_KEYS = {
     "model", "messages", "tools", "tool_choice", "temperature",
-    "max_tokens", "max_completion_tokens", "top_p", "stream",
+    "top_p", "stream",
     "stream_options", "stop", "presence_penalty", "frequency_penalty",
     "n", "response_format", "seed", "user", "reasoning_effort", "prompt_cache_key",
     "verbosity", "reasoning_summary", "parallel_tool_calls",
@@ -3172,6 +3231,8 @@ def _route_chat(payload, body, rid, *, tried=()):
     context = current_context()
     protocol = context.protocol if context is not None else "chat"
     mode = thinking_mode(payload) if protocol == "messages" else None
+    use_catalog_default = (context is not None and protocol == "chat" and context.chat_use_catalog_default_effort
+                           and "reasoning_effort" not in payload)
     enabled = context.capability_guard if context is not None else CONFIG.get("model_capability_guard", True)
     cred = None
     try:
@@ -3180,16 +3241,18 @@ def _route_chat(payload, body, rid, *, tried=()):
         profile = profile_for_headers(headers)
         routed_model = _upstream_model(body.get("model"), profile)
         metadata = None
-        if mode in ("enabled", "adaptive") or (requirements is not None and CONFIG.get("cred_pool") is None):
+        check_without_pool = requirements is not None and CONFIG.get("cred_pool") is None
+        if use_catalog_default or mode in ("enabled", "adaptive") or check_without_pool:
             entry = {"profile": profile, "account_key": account_key(
                 profile, headers.get("X-User-Id"), headers.get("X-Enterprise-Id"))}
             metadata = model_capabilities.entry_model(sys.modules[__name__], entry, body.get("model"))
-        if requirements is not None and CONFIG.get("cred_pool") is None:
+        if check_without_pool:
             failures = requirements.violations(metadata)
             if failures:
                 raise model_capabilities.capability_error(failures)
         canonical = body
-        effort = resolve_reasoning_effort(body.get("reasoning_effort"), mode, metadata)
+        effort = (catalog_default_effort(metadata) if use_catalog_default else
+                  resolve_reasoning_effort(body.get("reasoning_effort"), mode, metadata))
         if effort != body.get("reasoning_effort"):
             body = {**body, "reasoning_effort": effort}
         if routed_model != body.get("model"):
@@ -4549,6 +4612,9 @@ async def chat_completions(request: Request,
     # Forward only supported request fields.
     client_wants_stream = _client_wants_stream(payload)
     body = {k: payload[k] for k in PASSTHROUGH_BODY_KEYS if k in payload}
+    max_tokens = model_capabilities.chat_output_limit(payload)
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     # Gateway-executed web tools: hosted web_search tool types plus web_search_options.
     server_spec: dict = {}
     if isinstance(body.get("tools"), list) and body["tools"]:
@@ -4593,15 +4659,18 @@ async def chat_completions(request: Request,
                               body, cred, headers, url)
 
     # Aggregate upstream SSE for non-streaming clients.
+    hy4_state = _Hy4ToolState()
+
     async def fetch(routed, cred, headers, url):
         result, _records = await _run_server_tool_chat(
-            url, headers, routed, model_name, rid, cred, policy=stream_policy)
+            url, headers, routed, model_name, rid, cred, policy=stream_policy,
+            hy4_state=hy4_state if routed.get("model") == "hy4flash-free" else None)
         return result
     # Watch for disconnects across the entire failover sequence.
     try:
         collected = await await_or_hangup(
             _routed_fetch(payload, prepared, model_name, rid, t0, fetch,
-                          body, cred, headers, url), request)
+                          body, cred, headers, url, hy4_state=hy4_state), request)
     except ClientHungUp:
         return _hungup_response(rid, model_name, t0)
     _log_finish(model_name, t0, collected, rid)
@@ -4693,7 +4762,7 @@ def _tool_choice_satisfied(tool_calls, body):
 
 
 def _declared_tool_names(body: dict) -> frozenset[str]:
-    """Extract declared function names for conservative realtime identity boundaries."""
+    """Extract declared function names for conservative tool identity validation."""
     names = set()
     for tool in body.get("tools") or []:
         if not isinstance(tool, dict):
@@ -4706,41 +4775,42 @@ def _declared_tool_names(body: dict) -> frozenset[str]:
     return frozenset(name for name in names if name)
 
 
-def _tool_calls_healthy(tool_calls, body: dict | None = None, *, require_declarations=False) -> bool:
-    """Validate unique calls, declared names and JSON-object arguments."""
+def _tool_validation_error(tool_calls, body: dict | None, *, require_declarations=False):
+    """Return the audit reason without retaining invalid names, IDs or argument text."""
     calls = tool_calls or []
-    names = set(_declared_tool_names(body)) if body is not None else None
+    names = _declared_tool_names(body) if body is not None else None
     seen_ids = set()
-    for tc in calls:
-        if not isinstance(tc, dict):
-            return False
-        call_id = tc.get("id")
-        if (not isinstance(call_id, str) or not call_id.strip()
-                or (require_declarations and call_id in seen_ids)
-                or (require_declarations and tc.get("type") != "function")):
-            return False
-        if not require_declarations:
-            seen_ids.add(call_id)
+    for call in calls:
+        if not isinstance(call, dict):
+            return "invalid_tool_identity"
+        call_id = call.get("id")
+        if not isinstance(call_id, str) or not call_id.strip():
+            return "invalid_tool_identity"
+        if require_declarations and (call_id in seen_ids or call.get("type") != "function"):
+            return "invalid_tool_identity"
         seen_ids.add(call_id)
-        fn = tc.get("function") or {}
-        if not isinstance(fn, dict):
-            return False
-        name = fn.get("name") or ""
-        arguments = fn.get("arguments") or ""
-        if not isinstance(name, str) or not name.strip() or not isinstance(arguments, str) or not arguments.strip():
-            return False
-        if names is not None and ((require_declarations or names) and name not in names):
-            return False
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            return "invalid_tool_identity"
+        if names is not None and (require_declarations or names) and name not in names:
+            return "invalid_tool_identity"
+        arguments = function.get("arguments")
+        if not isinstance(arguments, str):
+            return "invalid_tool_arguments"
         try:
             decoded = json.loads(arguments)
-        except (TypeError, ValueError, UnicodeError, RecursionError):
-            return False
+        except (ValueError, RecursionError):
+            return "invalid_tool_arguments"
         if not isinstance(decoded, dict):
-            return False
-    if (require_declarations and body is not None
-            and body.get("parallel_tool_calls") is False and len(calls) > 1):
-        return False
-    return True
+            return "invalid_tool_arguments"
+    if require_declarations and body is not None and body.get("parallel_tool_calls") is False and len(calls) > 1:
+        return "invalid_sse"
+    return None
+
+
+def _tool_calls_healthy(tool_calls, body: dict | None = None, *, require_declarations=False) -> bool:
+    return _tool_validation_error(tool_calls, body, require_declarations=require_declarations) is None
 
 
 def _validate_realtime_tools(tool_calls, body: dict, finish_reason=None, *, filtered=False):
@@ -4975,7 +5045,7 @@ async def _backend_stream(url, headers, body, *, timeout=300, rid="", model_name
         """Record connection retries and flag possible billing after write timeouts."""
         timeout_on_write = isinstance(error, WRITE_TIMEOUT_TRANSPORT)
         observe_attempt("write_timeout_retry" if timeout_on_write else "connect_retry",
-                        error_code=type(error).__name__,
+                        code="before_headers", error_code=type(error).__name__,
                         duration_ms=(time.monotonic() - started) * 1000)
         _log(f"[{rid}] {'写超时重放' if timeout_on_write else '建连失败'}，重试 1/1 | {model_name}"
              f" | {_network_error_text(error)}{_replay_cost_note(error)}")
@@ -4989,10 +5059,14 @@ async def _backend_stream(url, headers, body, *, timeout=300, rid="", model_name
             observe_attempt("upstream_http", status_code=response.status_code,
                             duration_ms=(time.monotonic() - started) * 1000)
             yield response
-    except (httpx.HTTPError, UpstreamResponseError) as error:
-        if not opened:
-            observe_attempt("transport", error_code=type(error).__name__,
-                            duration_ms=(time.monotonic() - started) * 1000)
+    except (SSEFormatError, EmptyResponseError, httpx.DecodingError) as error:
+        code = "invalid_sse" if isinstance(error, httpx.DecodingError) else error.code
+        observe_attempt("upstream_sse", code=code)
+        raise
+    except httpx.TransportError as error:
+        if not opened or isinstance(error, (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError)):
+            observe_attempt("transport", code="read_interrupted" if opened else "before_headers",
+                            error_code=type(error).__name__, duration_ms=(time.monotonic() - started) * 1000)
         raise
 
 
@@ -5092,7 +5166,7 @@ def _upstream_failure(error, model_name, t0, rid):
         category = f"HTTP {status}"
     else:
         status, raw = 502, _network_error_text(error).encode("utf-8")
-        category = "网络错误"
+        category = "上游响应格式错误" if isinstance(error, (SSEFormatError, httpx.DecodingError)) else "网络错误"
     if isinstance(error, UpstreamResponseError) and is_filter_error(raw):
         _note_content_filter(rid, model_name, final=True)
         return status, raw
@@ -5124,7 +5198,7 @@ def _note_dsml_observation(rid, repairer):
 
 
 async def _fetch_checked_chat(url, headers, body, model_name, rid, cred=None, *, filter_retry=False,
-                             max_collect_bytes=None):
+                             max_collect_bytes=None, hy4_state: _Hy4ToolState | None = None):
     """Collect with bounded repair and one eligible filter retry using a frozen request budget."""
     tool_attempt = 0
     filter_retried = False
@@ -5135,7 +5209,8 @@ async def _fetch_checked_chat(url, headers, body, model_name, rid, cred=None, *,
     collection_limit = (CONFIG.get("max_collect_bytes", 0) if max_collect_bytes is None
                         else max_collect_bytes)
     while True:
-        accumulator = ChatSSEAccumulator(max_collect_bytes=collection_limit)
+        accumulator = ChatSSEAccumulator(max_collect_bytes=collection_limit,
+                                         declared_names=_declared_tool_names(body))
         rejection = None
         async with _checked_chat_stream(url, headers, body, rid=rid, model_name=model_name,
                                         cred=cred, on_channel_body=update_channel_body) as response:
@@ -5168,6 +5243,14 @@ async def _fetch_checked_chat(url, headers, body, model_name, rid, cred=None, *,
                 raise rejection
             _note_content_filter(rid, model_name, final=True)
 
+        if hy4_state is not None:
+            try:
+                hy4_state.recovered_this_round = hy4_markup.repair_choice(
+                    result["choices"][0], body, finish=accumulator.finish_reason, filtered=detector.detected)
+            except UpstreamResponseError:
+                if accumulator.usage:
+                    observe_usage(accumulator.usage)
+                raise
         calls = result["choices"][0]["message"].get("tool_calls")
         if not detector.detected:
             allowed = dsml.tool_name_allowlist(body)
@@ -5179,7 +5262,10 @@ async def _fetch_checked_chat(url, headers, body, model_name, rid, cred=None, *,
             elif seen:
                 observe_attempt("dsml_rejected", blocks=seen, known=len(allowed))
                 _log(f"[{rid}] ⚠ 识别到 {seen} 个原生标记块但未还原 (known={len(allowed)})")
-        if _tool_calls_healthy(calls, body) and (detector.detected or _tool_choice_satisfied(calls, body)):
+        validation_error = _tool_validation_error(calls, body)
+        if not validation_error and not detector.detected and not _tool_choice_satisfied(calls, body):
+            validation_error = "invalid_sse"
+        if not validation_error:
             observe_usage(result.get("usage") or {})
             return result
         # Content filtering must not trigger tool-repair regeneration.
@@ -5189,13 +5275,15 @@ async def _fetch_checked_chat(url, headers, body, model_name, rid, cred=None, *,
                 # Account for the final failed generation before returning an error.
                 exhausted = result.get("usage") or {}
                 observe_attempt("tool_args_exhausted", attempt=tool_attempt, max_attempts=budget,
-                                total_tokens=exhausted.get("total_tokens"))
+                                code=validation_error, total_tokens=exhausted.get("total_tokens"))
+            else:
+                observe_attempt("upstream_sse", code=validation_error)
             raise UpstreamResponseError(502, b"Invalid upstream tool_calls after retries")
         tool_attempt += 1
         # Discarded generations still consume credits and belong in the audit trail.
         discarded = result.get("usage") or {}
         observe_attempt("tool_args_retry", attempt=tool_attempt, max_attempts=budget,
-                        total_tokens=discarded.get("total_tokens"))
+                        code=validation_error, total_tokens=discarded.get("total_tokens"))
         _log(f"[{rid}] tool_calls 损坏，重试 {tool_attempt}/{budget} | {model_name}")
 
 async def _chat_sse_lines(url, headers, body, model_name, t0, rid, cred=None, *,
@@ -5565,7 +5653,8 @@ def _routed_stream(payload, canonical, model_name, rid, t0, make, routed, cred, 
                              routed, cred, headers, url))
 
 
-async def _routed_fetch(payload, canonical, model_name, rid, t0, fetch, routed, cred, headers, url):
+async def _routed_fetch(payload, canonical, model_name, rid, t0, fetch, routed, cred, headers, url, *,
+                        hy4_state: _Hy4ToolState | None = None):
     """Apply bounded non-streaming failover while preserving canonical routing restrictions."""
     tried = []
     recovered = None
@@ -5584,6 +5673,8 @@ async def _routed_fetch(payload, canonical, model_name, rid, t0, fetch, routed, 
             limit = _failover_limit()
             surface = HTTPException(status_code=status, detail=_safe_err_raw(raw, status),
                                     headers=error.headers if isinstance(error, UpstreamHTTPError) else None)
+            if hy4_state is not None and hy4_state.dispatched_recovered_tool:
+                raise surface from None
             safe = _failover_safe(error, raw)
             if safe:
                 next_body, attempt = await run_in_threadpool(_route_retry_attempt, payload, canonical, rid)
@@ -6411,7 +6502,8 @@ async def create_response(request: Request,
     return response
 
 
-async def _run_server_tool_chat(url, headers, routed, model_name, rid, cred, *, policy):
+async def _run_server_tool_chat(url, headers, routed, model_name, rid, cred, *, policy,
+                                hy4_state: _Hy4ToolState | None = None):
     """Fetch one Chat completion, running declared gateway web tools to completion."""
     spec = routed.get("_server_tools") or {}
     continuing = False
@@ -6424,7 +6516,7 @@ async def _run_server_tool_chat(url, headers, routed, model_name, rid, cred, *, 
             await run_in_threadpool(_guard_request_size, tool_body)
         continuing = True
         return await _fetch_checked_chat(url, headers, tool_body, model_name, rid, cred,
-                                         filter_retry=True,
+                                         filter_retry=True, hy4_state=hy4_state,
                                          max_collect_bytes=policy.max_collect_bytes)
     if not spec:
         return await fetch_chat(routed), []
@@ -6433,11 +6525,17 @@ async def _run_server_tool_chat(url, headers, routed, model_name, rid, cred, *, 
     # and they run on this attempt's account instead of leasing capacity or sticky binding.
     borrowed = (cred, headers)
 
+    def note_dispatch():
+        if hy4_state is not None and hy4_state.recovered_this_round:
+            hy4_state.dispatched_recovered_tool = True
+
     async def search_fn(query, count, allowed, freshness):
+        note_dispatch()
         with observe_nested("web-search"):
             return await _web_search(query, count, allowed, freshness, borrowed=borrowed)
 
     async def fetch_fn(url, prompt, max_length):
+        note_dispatch()
         with observe_nested("web-fetch"):
             return await _web_fetch(url, prompt, max_length, borrowed=borrowed)
 
