@@ -68,7 +68,8 @@ export function describeGrowth(item: RecordValue): string {
 const outcomes = ["claimed", "already_claimed", "progressed", "pending", "skipped", "failed"];
 
 function summary(job: Job): string {
-  if (!job.results.length) return translate("growth.empty");
+  if (!job.results.length)
+    return job.total === 0 ? translate("growth.empty") : translate("growth.pending");
   return job.results
     .map((row) => {
       const outcome = outcomes.find((value) => value === row.outcome) ?? "pending";
