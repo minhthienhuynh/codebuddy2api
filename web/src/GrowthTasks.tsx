@@ -2,7 +2,6 @@ import { t as translate, localizeMessage } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, list, object, text, type Credential, type RecordValue } from "./api";
 import { jobResponse, useJobPolling, type Job } from "./jobs";
-import { t } from "./i18n";
 import s from "./ui.module.scss";
 
 type GrowthTask = {
