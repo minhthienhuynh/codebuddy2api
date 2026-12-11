@@ -3808,6 +3808,17 @@ const backendMessageMap: Record<string, string> = {
   "替换程序文件失败，已回滚到当前版本":
     "Replacing program files failed; rolled back to current version",
   "目标版本无法读取当前的 ": "Target version cannot read current ",
+  "（结构版本 ": " (schema version ",
+  "），已中止回滚": "); rollback aborted",
+  "下载发布包失败（": "Failed to download release archive (",
+  "）；请检查网络或代理设置（HTTPS_PROXY）": "); check network or proxy settings (HTTPS_PROXY)",
+  "下载发布包失败，已尝试全部下载源（": "Failed to download release archive across all sources (",
+  "）；请测速更换镜像或检查网络": "); run a speed test to switch mirrors or check the network",
+  "程序文件已替换，但未能迁回未跟踪的文件；请从 ":
+    "Program files replaced, but untracked files could not be moved back; move them back from ",
+  " 移回后重启": " and restart",
+  "依赖安装失败：未找到 uv，且当前 Python 环境未安装 pip；请将 uv 加入服务 PATH，或为当前 Python 环境安装 pip":
+    "Dependency installation failed: uv not found and pip not installed in the current Python environment; add uv to the service PATH or install pip for the current Python environment",
   "更新失败：": "Update failed: ",
 
   // Mirror Probes
