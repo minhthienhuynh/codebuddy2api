@@ -743,7 +743,7 @@ const zh = {
   "credentials.busySubmitting": "正在执行，请勿重复提交…",
   "credentials.card.authRejoin": "账号已重新加入选路。",
   "credentials.card.autoTasksDesc":
-    "自动任务按账号保存：国内默认签到后旅行，国际默认关闭。开关分别生效；余额同步不触发领取，关闭开关不撤回已发送的请求。",
+    "自动任务按账号保存：个人账号默认签到，旅行只对国内个人账号默认开启。开关分别生效；余额同步不触发领取，关闭开关不撤回已发送的请求。",
   "credentials.card.avgDuration": "平均耗时 {sec}s",
   "credentials.card.boundModelRules": "绑定模型规则",
   "credentials.card.cacheTokens": "缓存 {tokens}",
@@ -2478,7 +2478,7 @@ const en: Record<MessageKey, string> = {
   "credentials.busySubmitting": "In progress, please do not resubmit…",
   "credentials.card.authRejoin": "Account has rejoined candidate routing.",
   "credentials.card.autoTasksDesc":
-    "Automated tasks are saved per account: Mainland defaults to check-in and travel, Intl defaults to off. Syncing balance does not trigger claim.",
+    "Automated tasks are saved per account: check-in defaults to on for personal accounts of every profile, travel only for domestic personal accounts. Switches apply separately; syncing balance does not trigger claim and turning a switch off does not retract requests already sent.",
   "credentials.card.avgDuration": "Avg duration {sec}s",
   "credentials.card.boundModelRules": "Bound Model Rules",
   "credentials.card.cacheTokens": "Cache {tokens}",
