@@ -99,6 +99,7 @@ describe("Credentials details modal i18n", () => {
     vi.mocked(useResource).mockReturnValue({
       data: [richCredential],
       reload: vi.fn(),
+      setData: vi.fn(),
       loading: false,
       refreshing: false,
       error: null,
@@ -325,6 +326,7 @@ describe("Credentials details modal i18n", () => {
     vi.mocked(useResource).mockReturnValue({
       data: [rawFjordCred],
       reload: vi.fn(),
+      setData: vi.fn(),
       loading: false,
       refreshing: false,
       error: null,

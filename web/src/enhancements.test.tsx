@@ -287,6 +287,7 @@ describe("scoped credential buttons", () => {
         },
       ],
       reload: vi.fn(),
+      setData: vi.fn(),
       loading: false,
       refreshing: false,
       error: null,
