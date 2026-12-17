@@ -20,6 +20,7 @@ function resource(data: unknown) {
     loading: false,
     refreshing: false,
     reload: vi.fn(),
+    setData: vi.fn(),
   });
 }
 const settings = {
