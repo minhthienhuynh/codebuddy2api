@@ -56,6 +56,7 @@ function fixture() {
   vi.mocked(useResource).mockReturnValue({
     data: rows,
     reload,
+    setData: vi.fn(),
     loading: false,
     refreshing: false,
     error: null,
@@ -229,6 +230,7 @@ it("disables switches when an older backend omits them and rejects malformed typ
   vi.mocked(useResource).mockReturnValue({
     data: [{ id: "old", name: "old.info", enabled: true }],
     reload: vi.fn(),
+    setData: vi.fn(),
     loading: false,
     refreshing: false,
     error: null,
