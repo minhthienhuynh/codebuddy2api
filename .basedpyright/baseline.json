@@ -108,6 +108,14 @@
                     "endColumn": 39,
                     "lineCount": 1
                 }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 68,
+                    "lineCount": 2
+                }
             }
         ],
         "./app/admin_api.py": [
@@ -310,6 +318,30 @@
         ],
         "./app/audio.py": [
             {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 42,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 41,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 40,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 25,
@@ -359,6 +391,14 @@
             }
         ],
         "./app/audit_store.py": [
+            {
+                "code": "reportImportCycles",
+                "range": {
+                    "startColumn": 0,
+                    "endColumn": 0,
+                    "lineCount": 1
+                }
+            },
             {
                 "code": "reportOptionalOperand",
                 "range": {
@@ -636,6 +676,14 @@
         ],
         "./app/buddy.py": [
             {
+                "code": "reportImportCycles",
+                "range": {
+                    "startColumn": 0,
+                    "endColumn": 0,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 14,
@@ -844,6 +892,34 @@
                 }
             }
         ],
+        "./app/credential_cooldowns.py": [
+            {
+                "code": "reportImportCycles",
+                "range": {
+                    "startColumn": 0,
+                    "endColumn": 0,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./app/credential_io.py": [
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 49,
+                    "lineCount": 6
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 16,
+                    "endColumn": 54,
+                    "lineCount": 2
+                }
+            }
+        ],
         "./app/credits.py": [
             {
                 "code": "reportArgumentType",
@@ -862,6 +938,14 @@
                 }
             },
             {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 19,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 18,
@@ -874,6 +958,14 @@
                 "range": {
                     "startColumn": 49,
                     "endColumn": 52,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 19,
                     "lineCount": 1
                 }
             },
@@ -1040,6 +1132,14 @@
                 "range": {
                     "startColumn": 31,
                     "endColumn": 38,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 26,
                     "lineCount": 1
                 }
             },
@@ -1498,6 +1598,14 @@
                 }
             },
             {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 42,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportArgumentType",
                 "range": {
                     "startColumn": 8,
@@ -1510,6 +1618,16 @@
                 "range": {
                     "startColumn": 4,
                     "endColumn": 20,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./app/miora_video.py": [
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 42,
                     "lineCount": 1
                 }
             }
@@ -1598,6 +1716,14 @@
                 "range": {
                     "startColumn": 36,
                     "endColumn": 38,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 56,
                     "lineCount": 1
                 }
             },
@@ -1720,6 +1846,26 @@
                 "range": {
                     "startColumn": 68,
                     "endColumn": 73,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./app/startup.py": [
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 73,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./app/state_store.py": [
+            {
+                "code": "reportImportCycles",
+                "range": {
+                    "startColumn": 0,
+                    "endColumn": 0,
                     "lineCount": 1
                 }
             }
@@ -1862,6 +2008,22 @@
         ],
         "./app/upstream_io.py": [
             {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 38,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 32,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 41,
@@ -1945,6 +2107,14 @@
             }
         ],
         "./converter.py": [
+            {
+                "code": "reportUnusedImport",
+                "range": {
+                    "startColumn": 16,
+                    "endColumn": 29,
+                    "lineCount": 1
+                }
+            },
             {
                 "code": "reportArgumentType",
                 "range": {
@@ -2230,6 +2400,22 @@
                 "range": {
                     "startColumn": 44,
                     "endColumn": 58,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 8,
+                    "endColumn": 19,
+                    "lineCount": 6
+                }
+            },
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 67,
                     "lineCount": 1
                 }
             },
@@ -7636,6 +7822,14 @@
                 }
             },
             {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 54,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportFunctionMemberAccess",
                 "range": {
                     "startColumn": 52,
@@ -8166,6 +8360,22 @@
             {
                 "code": "reportAttributeAccessIssue",
                 "range": {
+                    "startColumn": 32,
+                    "endColumn": 39,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportAttributeAccessIssue",
+                "range": {
+                    "startColumn": 36,
+                    "endColumn": 43,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportAttributeAccessIssue",
+                "range": {
                     "startColumn": 40,
                     "endColumn": 47,
                     "lineCount": 1
@@ -8240,6 +8450,22 @@
                 "range": {
                     "startColumn": 25,
                     "endColumn": 31,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportAttributeAccessIssue",
+                "range": {
+                    "startColumn": 23,
+                    "endColumn": 30,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportAttributeAccessIssue",
+                "range": {
+                    "startColumn": 97,
+                    "endColumn": 104,
                     "lineCount": 1
                 }
             },
@@ -11784,6 +12010,16 @@
                 "range": {
                     "startColumn": 67,
                     "endColumn": 71,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./tests/test_upstream_compat.py": [
+            {
+                "code": "reportUnreachable",
+                "range": {
+                    "startColumn": 20,
+                    "endColumn": 25,
                     "lineCount": 1
                 }
             }
