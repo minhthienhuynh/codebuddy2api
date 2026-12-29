@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ErrorNotice } from "./components";
-import { useT } from "./i18n";
+import { localizeMessage, useT } from "./i18n";
 import s from "./ui.module.scss";
 
 export type UpdateJob = {
@@ -72,7 +72,11 @@ export function UpdateProgress({
     );
   }
   if (job.status === "failed" && !ready && !recovering)
-    return <ErrorNotice message={t("updates.failed", { message: job.message ?? "—" })} />;
+    return (
+      <ErrorNotice
+        message={t("updates.failed", { message: localizeMessage(job.message) || "—" })}
+      />
+    );
   if (!ready && !recovering && job.status !== "running" && !restarting) return null;
   const tag = `v${readyVersion ?? job.target ?? ""}`;
   const stepIndex = restarting

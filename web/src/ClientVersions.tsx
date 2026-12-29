@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, list, number, object, text, useResource } from "./api";
 import { Badge, ErrorNotice, Panel, RefreshIcon } from "./components";
-import { useLang, useT } from "./i18n";
+import { useLang, useT, localizeMessage } from "./i18n";
 import { notify } from "./toast";
 import s from "./ui.module.scss";
 
@@ -131,7 +131,7 @@ function notifyCheck(result: ClientVersionsState, t: Translate) {
       key: "client-version-check",
       tone: "bad",
       title: t("clientVersions.checkFailed"),
-      body: <span>{result.error}</span>,
+      body: <span>{localizeMessage(result.error)}</span>,
     });
     return;
   }
@@ -218,7 +218,7 @@ export function ClientVersionsPanel() {
         resource.setData(result);
       })
       .catch((err: unknown) => {
-        const message = errorMessage(err);
+        const message = localizeMessage(errorMessage(err));
         setActionError(message);
         notify({
           key: "client-version-check",
@@ -255,7 +255,7 @@ export function ClientVersionsPanel() {
         resource.setData(result);
       })
       .catch((err: unknown) => {
-        const message = errorMessage(err);
+        const message = localizeMessage(errorMessage(err));
         setActionError(message);
         notify({
           key: "client-version-sync",
@@ -315,7 +315,7 @@ export function ClientVersionsPanel() {
         resource.setData(result);
       })
       .catch((err: unknown) => {
-        const message = errorMessage(err);
+        const message = localizeMessage(errorMessage(err));
         setActionError(message);
         notify({
           key: "client-version-save",
@@ -360,14 +360,14 @@ export function ClientVersionsPanel() {
           </small>
         )}
         <ErrorNotice
-          message={resource.error}
+          message={localizeMessage(resource.error)}
           retry={() => {
             resource.reload();
           }}
         />
-        <ErrorNotice message={actionError} />
-        <ErrorNotice message={d?.localError ?? null} />
-        <ErrorNotice message={d?.error ?? null} />
+        <ErrorNotice message={localizeMessage(actionError)} />
+        <ErrorNotice message={localizeMessage(d?.localError)} />
+        <ErrorNotice message={localizeMessage(d?.error)} />
         {!d && resource.loading && <p className={s.storageLead}>{t("common.loading")}</p>}
         {d && (
           <div className={s.tableWrap}>
