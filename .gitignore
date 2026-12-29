@@ -17,8 +17,9 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Untracked local implementation plans
+# Untracked local implementation plans and fork-only design notes
 /docs/plans/
+/docs/superpowers/
 
 # Private credentials and secrets
 *.token

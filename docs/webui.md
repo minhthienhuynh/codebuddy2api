@@ -39,6 +39,7 @@ Reward claims and departures are durably reserved before sending. Stale or faile
 Add independent mappings with public/upstream IDs and local enablement. Choose either specific accounts or a region with an optional product filter; switching modes clears the opposite binding. Unavailable candidates never cause out-of-scope fallback.
 
 - **Model details** shows descriptions, capability states, token limits, reasoning options and safe raw metadata by product; differences remain separate. Declarations are read-only and do not guarantee native or measured support. Route previews use the draft binding scope.
+- **Bulk enable/disable**: turn on the **Multi-select** switch at the right of the Model Catalog toolbar to show row checkboxes and a batch bar. **Select all** only checks models matching the current search/filters, and selections persist across filter changes. **Batch enable** / **Batch disable** update only the selected models' **Enabled** flag in one atomic save (leaving public IDs, route bindings and other rule fields unchanged); turning **Multi-select** off exits the mode and clears the selection.
 - Media models share this catalog and routing rules; badges distinguish text-to-image, image editing and video models, with matching capability filters.
 - International catalogs are shared and deduplicated. Inherited entries show "Shared catalog source" with expandable safe originals; native declarations and shared references remain distinguishable.
 - The rate column shows `≈0.037x · 实测计费` for a model declared free that upstream charges, with the sample counts on hover, and `· 手填` for a manual rate. **Edit rule → 消费倍率** takes a manual rate per product and **一键探测倍率** sends one ≈8K-token request per product to tell real 0x from measured billing; **一键检测倍率** in the header does this for every model declared free. See [Measured rates and output limits](advanced.md#measured-rates-and-output-limits).
@@ -90,7 +91,7 @@ Any release with an archive installs in one click: a newer version updates and a
 5. Swap each top-level entry of the archive in with same-volume atomic renames, rolling every step back on failure; `.env`, the data directory, `.venv` and anything else outside the archive stay untouched.
 6. Shut down gracefully (in-flight requests get up to 30 seconds), then restart in place with the original command line, environment and working directory, keeping the PID.
 
-The page shows downloaded bytes, the current step and overall progress live; after the restart it polls until the new version answers, says so and reloads.
+The page shows downloaded bytes, the current step and overall progress live; it retries automatically through restart connection drops (no manual refresh needed) and reloads once the new version answers.
 
 - **Git checkouts:** tracked files follow the release and uncommitted edits are overwritten, so commit or stash them first; untracked and ignored files inside replaced directories (such as `web/node_modules` or `docs/plans`) move into the new tree. HEAD does not move, so `git status` then shows the difference from the current commit.
 - **Containers:** program files are written to the container's writable layer. Directories the image layer cannot rename are copied out and removed instead; later updates rename atomically again.

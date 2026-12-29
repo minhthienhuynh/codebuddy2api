@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import axios from "axios";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useParams } from "react-router";
 import { api, errorMessage, list, number, object, text, useResource } from "../api";
-import { useT } from "../i18n";
+import { formatDate, localizeMessage, useT } from "../i18n";
 import {
   Badge,
   DrawerPresence,
@@ -68,9 +69,9 @@ function safeUrl(value: unknown): string | null {
 }
 
 function normalize(value: unknown): UpdateState {
-  const d = object(value, "更新状态");
-  const self = object(d.self_update ?? {}, "更新状态");
-  const job = object(d.job ?? {}, "更新任务");
+  const d = object(value, "update status");
+  const self = object(d.self_update ?? {}, "update status");
+  const job = object(d.job ?? {}, "update job");
   return {
     current: text(d.current),
     repository: safeUrl(d.repository) ?? "",
@@ -81,7 +82,7 @@ function normalize(value: unknown): UpdateState {
     error: optional(d.error),
     latest: optional(d.latest),
     updateAvailable: d.update_available === true,
-    releases: list(d.releases, "版本列表").map((item) => ({
+    releases: list(d.releases, "releases list").map((item) => ({
       tag: text(item.tag),
       version: text(item.version),
       name: text(item.name),
@@ -152,7 +153,7 @@ function newer(version: string, current: string): boolean {
 function date(value: string | number | null): string {
   if (value === null) return "—";
   const parsed = new Date(typeof value === "number" ? value * 1000 : value);
-  return Number.isNaN(parsed.valueOf()) ? "—" : parsed.toLocaleString("zh-CN");
+  return Number.isNaN(parsed.valueOf()) ? "—" : formatDate(parsed);
 }
 
 function InstallAction({
@@ -247,21 +248,145 @@ ${t("updates.guide.restart")}`}
   return null;
 }
 
+function isTransientPollError(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  if (!error.response) return true; // Connection refused, reset socket or client timeout.
+  return (
+    error.response.status === 408 ||
+    error.response.status === 502 ||
+    error.response.status === 503 ||
+    error.response.status === 504
+  );
+}
+
 export function Updates() {
   const t = useT();
   const { tag } = useParams();
   const resource = useResource("/update", normalize);
-  const { reload } = resource;
+  const { reload, setData } = resource;
   const [checking, setChecking] = useState(false);
   const [mirrorOpen, setMirrorOpen] = useState(false);
   const d = resource.data;
-  const running = d?.job.status === "running";
+  const jobActive = d?.job.status === "running" || d?.job.status === "restarting";
+  const [watching, setWatching] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const [mismatch, setMismatch] = useState<{ current: string; target: string } | null>(null);
+  const [readyVersion, setReadyVersion] = useState<string | null>(null);
+  const watchTarget = useRef<string | null>(null);
+  const lastKnownTarget = useRef<string | null>(null);
   useEffect(() => {
-    if (!running) return;
-    const timer = setTimeout(reload, JOB_POLL);
-    return () => clearTimeout(timer);
-  }, [running, d, reload]);
-  const busy = running || d?.job.status === "restarting";
+    if (d && (d.job.status === "running" || d.job.status === "restarting") && d.job.target) {
+      lastKnownTarget.current = d.job.target;
+    }
+  }, [d]);
+  // Poll serially: schedule the next request only after the previous one finishes, so slow
+  // responses are never aborted and repeated network drops during restart keep retrying.
+  const polling = jobActive || watching;
+  const busy = polling;
+  const [invalidJobStatus, setInvalidJobStatus] = useState<string | null>(null);
+  const autoPoll = polling && watchError === null && invalidJobStatus === null;
+  // If the page itself was opened during the restart outage, retry the initial load
+  // for a bounded window (15 attempts, 2s apart) before leaving manual retry to the user.
+  const initialLoadFailed = d === null && resource.error !== null;
+  useEffect(() => {
+    if (!initialLoadFailed) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    const retry = async (attempt: number) => {
+      try {
+        const response = await api.get<unknown>("/update", { signal: controller.signal });
+        if (stopped) return;
+        setData(normalize(response.data));
+      } catch (error: unknown) {
+        if (stopped || controller.signal.aborted) return;
+        if (isTransientPollError(error)) {
+          if (attempt < 15) timer = setTimeout(() => void retry(attempt + 1), 2000);
+          return;
+        }
+        setWatchError(errorMessage(error));
+      }
+    };
+    timer = setTimeout(() => void retry(1), 2000);
+    return () => {
+      stopped = true;
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [initialLoadFailed, setData]);
+
+  useEffect(() => {
+    if (!autoPoll) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let transientFailures = 0;
+    const controller = new AbortController();
+
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const response = await api.get<unknown>("/update", { signal: controller.signal });
+        if (stopped) return;
+        const next = normalize(response.data);
+        if (
+          next.job.status !== "idle" &&
+          next.job.status !== "running" &&
+          next.job.status !== "restarting" &&
+          next.job.status !== "failed"
+        ) {
+          setInvalidJobStatus(next.job.status || "—");
+          return;
+        }
+        transientFailures = 0;
+        setUnreachable(false);
+        setWatchError(null);
+        setData(next);
+        if (next.job.status === "running" || next.job.status === "restarting") {
+          watchTarget.current = next.job.target ?? watchTarget.current;
+          setReadyVersion((prev) => (prev !== null ? null : prev));
+          timer = setTimeout(tick, JOB_POLL);
+          return;
+        }
+        setWatching(false);
+        const target = watchTarget.current ?? lastKnownTarget.current;
+        watchTarget.current = null;
+        if (target && next.current === target) {
+          setMismatch(null);
+          setReadyVersion(target);
+        } else if (target && next.job.status !== "failed") {
+          setMismatch({ current: next.current, target });
+        }
+      } catch (error: unknown) {
+        if (stopped || controller.signal.aborted) return;
+        if (isTransientPollError(error)) {
+          transientFailures += 1;
+          setUnreachable(true);
+          const delay = transientFailures <= 15 ? JOB_POLL : 4000;
+          timer = setTimeout(tick, delay);
+          return;
+        }
+        setWatchError(errorMessage(error));
+      }
+    };
+
+    void tick();
+    return () => {
+      stopped = true;
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [autoPoll, setData]);
+
+  const startWatching = (version: string) => {
+    watchTarget.current = version;
+    setReadyVersion(null);
+    setMismatch(null);
+    setWatchError(null);
+    setInvalidJobStatus(null);
+    setUnreachable(false);
+    setWatching(true);
+  };
   const latest = d?.releases[0];
   const selected = d && (tag ? d.releases.find((item) => item.tag === tag) : latest);
   const canInstall = (release: Release | undefined): release is Release =>
@@ -279,7 +404,7 @@ export function Updates() {
                 key: "update-check",
                 tone: "bad",
                 title: t("updates.checkFailed"),
-                body: <span>{result.error}</span>,
+                body: <span>{localizeMessage(result.error)}</span>,
               }
             : result.updateAvailable && result.latest
               ? {
@@ -315,20 +440,35 @@ export function Updates() {
         current={d.current}
         deployment={d.deployment}
         warning={buildWarning}
-        onStarted={reload}
+        onStarted={() => startWatching(release.version)}
       />
     );
   return (
     <>
       <PageTitle title={t("updates.title")} description={t("updates.desc")} />
-      <ResourceState {...resource} />
+      <ResourceState
+        loading={resource.loading}
+        error={
+          watchError ??
+          (invalidJobStatus !== null
+            ? t("updates.invalidJobStatus", { status: invalidJobStatus })
+            : unreachable && polling
+              ? null
+              : resource.error)
+        }
+        reload={() => {
+          setWatchError(null);
+          setInvalidJobStatus(null);
+          if (!polling) reload();
+        }}
+      />
       {buildWarning && (
         <div className={s.warning} role="status">
           <Icon name="alert" />
           <span>{buildWarning}</span>
         </div>
       )}
-      <ErrorNotice message={d?.error ?? null} />
+      <ErrorNotice message={d?.error ? localizeMessage(d.error) : null} />
       {d && (
         <>
           <div className={s.kpiGrid}>
@@ -413,7 +553,12 @@ export function Updates() {
               }
             >
               <div className={s.panelBody}>
-                <UpdateProgress job={d.job} />
+                <UpdateProgress
+                  job={d.job}
+                  recovering={autoPoll && unreachable}
+                  readyVersion={readyVersion}
+                  mismatch={mismatch}
+                />
                 {d.selfUpdate ? (
                   d.updateAvailable && canInstall(latest) ? (
                     install(latest)
@@ -426,7 +571,7 @@ export function Updates() {
                   )
                 ) : (
                   <>
-                    <p className={s.storageLead}>{d.blockReason}</p>
+                    <p className={s.storageLead}>{localizeMessage(d.blockReason)}</p>
                     <Guidance deployment={d.deployment} />
                   </>
                 )}
